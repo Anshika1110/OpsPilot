@@ -35,7 +35,9 @@ Create a ticket with customer `Aarav Mehta`, email `aarav@example.com`, subject 
 1. Install and start Docker Desktop.
 2. In this folder, copy `.env.example` to `.env` and set a strong `POSTGRES_PASSWORD`. Optionally add `GEMINI_API_KEY` to the same file; do not share or commit it.
 3. Run `docker compose up --build` from the `opspilot` directory.
-4. Open the dashboard at http://localhost:8501 and API documentation at http://localhost:8000/docs.
+4. Open the dashboard at http://localhost:8501 and API documentation at http://localhost:18080/docs.
+
+If either Docker port is in use, set `API_HOST_PORT` or `DASHBOARD_HOST_PORT` in `.env` to an available port and restart Compose. These settings affect the host ports only; communication between containers is unchanged.
 
 PostgreSQL data is stored in a Docker volume. Compose does not use the `DATABASE_URL` value in `.env`: it constructs the container connection using the `POSTGRES_*` variables. Changes to database credentials after the volume is initialized require a managed database-user password update; changing `.env` alone will not update existing PostgreSQL credentials.
 
