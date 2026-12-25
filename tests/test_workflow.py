@@ -9,17 +9,25 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from backend.database import Base, get_db
 from backend.main import app
+from backend.auth import password_hasher
+from backend.models import User
 
 @pytest.fixture
 def client():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
+    with session() as db:
+        db.add(User(id="test-admin", username="test-admin", password_hash=password_hasher.hash("temporary-test-password"), role="admin", active=True, must_change_password=False, failed_attempts=0))
+        db.commit()
     def override():
         with session() as db:
             yield db
     app.dependency_overrides[get_db] = override
     with TestClient(app) as test_client:
+        login = test_client.post("/auth/login", json={"username": "test-admin", "password": "temporary-test-password"})
+        assert login.status_code == 200
+        test_client.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
         yield test_client
     app.dependency_overrides.clear()
     engine.dispose()
@@ -150,7 +158,9 @@ def test_streamlit_submission_reaches_api_and_database(client, monkeypatch):
         return client.request(method, urlsplit(url).path, params=kwargs.get("params"), json=kwargs.get("json"))
 
     monkeypatch.setattr(httpx, "request", bridge)
-    app = AppTest.from_file("frontend/app.py", default_timeout=15).run()
+    app = AppTest.from_file("frontend/app.py", default_timeout=15)
+    app.session_state["access_token"] = client.headers["Authorization"].split()[1]
+    app.run()
     app.sidebar.radio[0].set_value("Create ticket").run()
     app.text_input[0].set_value("Aarav")
     app.text_input[1].set_value("aarav@example.com")

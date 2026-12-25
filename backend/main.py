@@ -7,6 +7,7 @@ from .database import Base, engine, get_db
 from .intelligence import analyze
 from .models import Activity, Ticket
 from .schemas import DraftUpdate, TicketCreate, TicketOut, Category, Priority, Department
+from .auth import require_roles, router as auth_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -14,6 +15,7 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title="OpsPilot API", version="0.1.0", lifespan=lifespan)
+app.include_router(auth_router)
 
 def get_ticket(db: Session, ticket_id: str, lock: bool = False) -> Ticket:
     query = select(Ticket).options(selectinload(Ticket.activities)).where(Ticket.id == ticket_id)
@@ -31,7 +33,7 @@ def record(ticket: Ticket, action: str, detail: str):
 def health():
     return {"status": "ok"}
 
-@app.post("/tickets", response_model=TicketOut, status_code=201)
+@app.post("/tickets", response_model=TicketOut, status_code=201, dependencies=[Depends(require_roles("agent", "admin"))])
 async def create_ticket(payload: TicketCreate, db: Session = Depends(get_db)):
     analysis, mode = await analyze(payload)
     ticket = Ticket(id=str(uuid4()), **payload.model_dump(), **analysis.model_dump(), intelligence_mode=mode, status="Open")
@@ -41,7 +43,7 @@ async def create_ticket(payload: TicketCreate, db: Session = Depends(get_db)):
     db.commit()
     return get_ticket(db, ticket.id)
 
-@app.get("/tickets", response_model=list[TicketOut])
+@app.get("/tickets", response_model=list[TicketOut], dependencies=[Depends(require_roles("viewer", "agent", "admin"))])
 def list_tickets(status: str | None = None, q: str | None = Query(default=None, max_length=200), category: Category | None = None, priority: Priority | None = None, department: Department | None = None, db: Session = Depends(get_db)):
     query = select(Ticket).options(selectinload(Ticket.activities)).order_by(Ticket.created_at.desc()).limit(500)
     if status:
@@ -56,11 +58,11 @@ def list_tickets(status: str | None = None, q: str | None = Query(default=None, 
         query = query.where(Ticket.department == department)
     return list(db.scalars(query).all())
 
-@app.get("/tickets/{ticket_id}", response_model=TicketOut)
+@app.get("/tickets/{ticket_id}", response_model=TicketOut, dependencies=[Depends(require_roles("viewer", "agent", "admin"))])
 def ticket_detail(ticket_id: str, db: Session = Depends(get_db)):
     return get_ticket(db, ticket_id)
 
-@app.put("/tickets/{ticket_id}/draft", response_model=TicketOut)
+@app.put("/tickets/{ticket_id}/draft", response_model=TicketOut, dependencies=[Depends(require_roles("agent", "admin"))])
 def edit_draft(ticket_id: str, payload: DraftUpdate, db: Session = Depends(get_db)):
     ticket = get_ticket(db, ticket_id, lock=True)
     if ticket.status == "Resolved":
@@ -71,7 +73,7 @@ def edit_draft(ticket_id: str, payload: DraftUpdate, db: Session = Depends(get_d
     db.commit()
     return get_ticket(db, ticket_id)
 
-@app.post("/tickets/{ticket_id}/approve", response_model=TicketOut)
+@app.post("/tickets/{ticket_id}/approve", response_model=TicketOut, dependencies=[Depends(require_roles("agent", "admin"))])
 def approve(ticket_id: str, payload: DraftUpdate | None = None, db: Session = Depends(get_db)):
     ticket = get_ticket(db, ticket_id, lock=True)
     if ticket.status in ("Resolved", "Approved"):
@@ -84,7 +86,7 @@ def approve(ticket_id: str, payload: DraftUpdate | None = None, db: Session = De
     db.commit()
     return get_ticket(db, ticket_id)
 
-@app.post("/tickets/{ticket_id}/regenerate", response_model=TicketOut)
+@app.post("/tickets/{ticket_id}/regenerate", response_model=TicketOut, dependencies=[Depends(require_roles("agent", "admin"))])
 async def regenerate(ticket_id: str, db: Session = Depends(get_db)):
     ticket = get_ticket(db, ticket_id, lock=True)
     if ticket.status == "Resolved":
@@ -97,7 +99,7 @@ async def regenerate(ticket_id: str, db: Session = Depends(get_db)):
     db.commit()
     return get_ticket(db, ticket_id)
 
-@app.post("/tickets/{ticket_id}/reject", response_model=TicketOut)
+@app.post("/tickets/{ticket_id}/reject", response_model=TicketOut, dependencies=[Depends(require_roles("agent", "admin"))])
 def reject(ticket_id: str, db: Session = Depends(get_db)):
     ticket = get_ticket(db, ticket_id, lock=True)
     if ticket.status == "Resolved":
@@ -107,7 +109,7 @@ def reject(ticket_id: str, db: Session = Depends(get_db)):
     db.commit()
     return get_ticket(db, ticket_id)
 
-@app.post("/tickets/{ticket_id}/resolve", response_model=TicketOut)
+@app.post("/tickets/{ticket_id}/resolve", response_model=TicketOut, dependencies=[Depends(require_roles("agent", "admin"))])
 def resolve(ticket_id: str, db: Session = Depends(get_db)):
     ticket = get_ticket(db, ticket_id, lock=True)
     if ticket.status != "Approved":
@@ -117,7 +119,7 @@ def resolve(ticket_id: str, db: Session = Depends(get_db)):
     db.commit()
     return get_ticket(db, ticket_id)
 
-@app.get("/analytics/summary")
+@app.get("/analytics/summary", dependencies=[Depends(require_roles("viewer", "agent", "admin"))])
 def analytics(db: Session = Depends(get_db)):
     total = db.scalar(select(func.count()).select_from(Ticket)) or 0
     resolved = db.scalar(select(func.count()).select_from(Ticket).where(Ticket.status == "Resolved")) or 0

@@ -11,21 +11,97 @@ st.info("Internal prototype: responses are reviewed here but no customer message
 
 def request(method, path, **kwargs):
     try:
-        response = httpx.request(method, f"{API}{path}", timeout=20, **kwargs)
+        headers = dict(kwargs.pop("headers", {}))
+        if st.session_state.get("access_token"):
+            headers["Authorization"] = f"Bearer {st.session_state['access_token']}"
+        response = httpx.request(method, f"{API}{path}", timeout=20, headers=headers, **kwargs)
+        if response.status_code == 401 and st.session_state.get("access_token"):
+            st.session_state.pop("access_token", None)
+            st.session_state["login_notice"] = "Your session ended. Please sign in again."
+            st.rerun()
         response.raise_for_status()
+        if response.status_code == 204:
+            return True
         return response.json()
     except httpx.HTTPStatusError as exc:
         try:
             detail = exc.response.json().get("detail", "Request failed")
         except ValueError:
             detail = "Request failed"
+        if not isinstance(detail, str):
+            detail = "Check the entered values and try again."
         st.error(f"Request failed: {detail}")
     except httpx.RequestError:
         st.error("Cannot connect to the OpsPilot API. Check that the backend is running.")
     return None
 
-page = st.sidebar.radio("Workspace", ["Overview", "Create ticket", "Ticket management", "Analytics"])
-if page == "Create ticket":
+if not st.session_state.get("access_token"):
+    st.header("Sign in")
+    if st.session_state.get("login_notice"):
+        st.info(st.session_state.pop("login_notice"))
+    with st.form("login", clear_on_submit=True):
+        username = st.text_input("Username")
+        password = st.text_input("Password", type="password")
+        submitted = st.form_submit_button("Sign in", type="primary")
+    if submitted:
+        result = request("POST", "/auth/login", json={"username": username, "password": password})
+        if result:
+            st.session_state["access_token"] = result["access_token"]
+            st.rerun()
+    st.stop()
+
+user = request("GET", "/auth/me")
+if not user:
+    st.stop()
+
+st.sidebar.write(f"Signed in as **{user['username']}** ({user['role']})")
+if st.sidebar.button("Sign out"):
+    request("POST", "/auth/logout")
+    st.session_state.pop("access_token", None)
+    st.rerun()
+
+if user["must_change_password"]:
+    st.header("Change your temporary password")
+    with st.form("change-password", clear_on_submit=True):
+        current_password = st.text_input("Current password", type="password")
+        new_password = st.text_input("New password (at least 12 characters)", type="password")
+        confirm_password = st.text_input("Confirm new password", type="password")
+        change = st.form_submit_button("Change password", type="primary")
+    if change:
+        if new_password != confirm_password:
+            st.error("The new passwords do not match.")
+        elif request("POST", "/auth/change-password", json={"current_password": current_password, "new_password": new_password}):
+            st.session_state.pop("access_token", None)
+            st.session_state["login_notice"] = "Password changed. Sign in with your new password."
+            st.rerun()
+    st.stop()
+
+can_write = user["role"] in ("agent", "admin")
+pages = ["Overview", "Ticket management", "Analytics"]
+if can_write:
+    pages.insert(1, "Create ticket")
+if user["role"] == "admin":
+    pages.append("Administration")
+page = st.sidebar.radio("Workspace", pages)
+if page == "Administration":
+    st.header("User administration")
+    st.caption("Only administrators can create or disable accounts. New users must change their temporary password.")
+    with st.form("create-user", clear_on_submit=True):
+        new_username = st.text_input("New username")
+        new_role = st.selectbox("Role", ["viewer", "agent", "admin"])
+        temporary_password = st.text_input("Temporary password (at least 12 characters)", type="password")
+        create_user = st.form_submit_button("Create user")
+    if create_user and request("POST", "/admin/users", json={"username": new_username, "password": temporary_password, "role": new_role}):
+        st.success("User created. Share the temporary password through a secure channel.")
+    users = request("GET", "/admin/users")
+    if users is not None:
+        st.dataframe(pd.DataFrame(users)[["username", "role", "active", "must_change_password"]], hide_index=True)
+        eligible = {u["username"]: u["id"] for u in users if u["active"] and u["id"] != user["id"]}
+        if eligible:
+            selected_user = st.selectbox("Disable a user", list(eligible))
+            if st.button("Disable selected user") and request("POST", f"/admin/users/{eligible[selected_user]}/disable"):
+                st.rerun()
+elif page == "Create ticket":
     st.header("Create a support ticket")
     with st.form("create"):
         name = st.text_input("Customer name")
@@ -63,19 +139,19 @@ elif page == "Ticket management":
         st.markdown("**Recommended action**")
         st.write(ticket["recommendation"])
         with st.form(f"draft-{ticket['id']}"):
-            draft = st.text_area("Response draft", value=ticket["response_draft"], height=150, disabled=ticket["status"] == "Resolved")
-            save = st.form_submit_button("Save draft", disabled=ticket["status"] == "Resolved")
-            approve = st.form_submit_button("Approve current draft", disabled=ticket["status"] in ("Approved", "Resolved"))
+            draft = st.text_area("Response draft", value=ticket["response_draft"], height=150, disabled=not can_write or ticket["status"] == "Resolved")
+            save = st.form_submit_button("Save draft", disabled=not can_write or ticket["status"] == "Resolved")
+            approve = st.form_submit_button("Approve current draft", disabled=not can_write or ticket["status"] in ("Approved", "Resolved"))
         if save and request("PUT", f"/tickets/{ticket['id']}/draft", json={"response_draft": draft}):
             st.rerun()
         if approve and request("POST", f"/tickets/{ticket['id']}/approve", json={"response_draft": draft}):
             st.rerun()
         b, c, d = st.columns(3)
-        if b.button("Reject draft", disabled=ticket["status"] == "Resolved") and request("POST", f"/tickets/{ticket['id']}/reject"):
+        if b.button("Reject draft", disabled=not can_write or ticket["status"] == "Resolved") and request("POST", f"/tickets/{ticket['id']}/reject"):
             st.rerun()
-        if c.button("Resolve ticket", disabled=ticket["status"] != "Approved") and request("POST", f"/tickets/{ticket['id']}/resolve"):
+        if c.button("Resolve ticket", disabled=not can_write or ticket["status"] != "Approved") and request("POST", f"/tickets/{ticket['id']}/resolve"):
             st.rerun()
-        if d.button("Regenerate draft", disabled=ticket["status"] == "Resolved"):
+        if d.button("Regenerate draft", disabled=not can_write or ticket["status"] == "Resolved"):
             with st.spinner("Generating a new draft..."):
                 if request("POST", f"/tickets/{ticket['id']}/regenerate"):
                     st.rerun()

@@ -7,3 +7,4 @@ httpx==0.28.1
 streamlit==1.45.1
 pandas==2.2.3
 pytest==8.3.5
+pwdlib[argon2]==0.4.2

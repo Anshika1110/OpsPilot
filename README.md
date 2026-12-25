@@ -13,6 +13,7 @@ Support teams spend time reading unstructured requests, deciding urgency, routin
 - Uses Gemini when configured and its output validates; otherwise identifies its deterministic rules as `Rule-Based`.
 - Lets an agent search and filter tickets, edit or regenerate a draft, approve or reject it, and resolve the ticket. An edited or regenerated draft requires approval again.
 - Persists tickets and activity history in PostgreSQL, with SQLite available for local development.
+- Supports administrator-created accounts, password sign-in, and viewer, agent, and administrator roles.
 - Shows ticket totals, resolution rate, category, sentiment, department and priority charts, and resolution trends.
 - Includes REST API documentation, automated tests, and a Docker Compose configuration.
 
@@ -34,12 +35,15 @@ Create a ticket with customer `Aarav Mehta`, email `aarav@example.com`, subject 
 
 1. Install and start Docker Desktop.
 2. In this folder, copy `.env.example` to `.env` and set a strong `POSTGRES_PASSWORD`. Optionally add `GEMINI_API_KEY` to the same file; do not share or commit it.
-3. Run `docker compose up --build` from the `opspilot` directory.
-4. Open the dashboard at http://localhost:8501 and API documentation at http://localhost:18080/docs.
+3. Run `docker compose up -d --build` from the `opspilot` directory.
+4. Create the first administrator once by running `docker compose exec api python -m backend.bootstrap_admin` in a terminal. Enter a username and a temporary password when prompted; the password is not displayed. Bootstrap is available only when no accounts exist.
+5. Open the dashboard at http://localhost:8501, sign in as that administrator, and change the temporary password. API documentation is at http://localhost:18080/docs.
 
 If either Docker port is in use, set `API_HOST_PORT` or `DASHBOARD_HOST_PORT` in `.env` to an available port and restart Compose. These settings affect the host ports only; communication between containers is unchanged.
 
 PostgreSQL data is stored in a Docker volume. Compose does not use the `DATABASE_URL` value in `.env`: it constructs the container connection using the `POSTGRES_*` variables. Changes to database credentials after the volume is initialized require a managed database-user password update; changing `.env` alone will not update existing PostgreSQL credentials.
+
+Administrators can create approved users from the dashboard's Administration page and disable other accounts. Share temporary passwords privately; each new user must change theirs on first login. Viewers can read tickets and analytics, agents can also manage ticket workflows, and administrators can additionally manage accounts. There is no public signup. Sessions expire after eight hours, are revoked on logout or password change, and are lost if the dashboard session is refreshed. Five failed sign-in attempts lock that account for 15 minutes.
 
 ## Local development without Docker
 
@@ -50,7 +54,7 @@ python run_api.py
 streamlit run frontend/app.py
 ```
 
-`run_api.py` loads `.env` without overriding existing shell variables. Direct `uvicorn` commands do not automatically load the file. Run `python -m pytest -q` for the tests. The standard suite uses an isolated in-memory SQLite database, mocks external Gemini calls, and checks a Streamlit-to-API ticket submission. The optional PostgreSQL test is skipped unless `TEST_POSTGRES_URL` points to a disposable database.
+Before signing in for the first time, run `python -m backend.bootstrap_admin` from this folder and follow the prompts. `run_api.py` and the bootstrap command load `.env` without overriding existing shell variables. Direct `uvicorn` commands do not automatically load the file. Run `python -m pytest -q` for the tests. The standard suite uses an isolated in-memory SQLite database, mocks external Gemini calls, and checks a Streamlit-to-API ticket submission. The optional PostgreSQL tests are skipped unless `TEST_POSTGRES_URL` points to a disposable database.
 
 The PostgreSQL integration test creates a ticket and changes its state. Point `TEST_POSTGRES_URL` only at a dedicated disposable test database; do not use a production database. `compose.validation.yaml` can expose a separate Compose project's PostgreSQL service on local port 55432 for this purpose.
 
@@ -80,7 +84,7 @@ Interactive API documentation is available at `/docs` while the backend runs.
 
 ## Current limitations
 
-This is a development prototype, not an internet-facing production service. Authentication, authorization, CSRF protections, abuse controls, audit identity, schema migrations, background processing, and durable operational monitoring are not implemented. Only run it on a trusted local machine; do not enter real customer personal data. `create_all` is used for initial schema creation and will not migrate existing database schemas. The database is empty on first run: create tickets in the dashboard to populate it.
+This is a development prototype, not an internet-facing production service. The account lockout is per account; deployment still requires shared login rate limiting against account and IP abuse, MFA, secure password recovery, HTTPS, CSRF and session review, actor-attributed audit logging, schema migrations, background processing, and durable monitoring. Only run it on a trusted local machine; do not enter real customer personal data. `create_all` creates new tables but will not migrate existing schemas. The database is empty on first run: create tickets in the dashboard to populate it.
 
 When Gemini is enabled, the request subject, description, and customer name are sent to Google for analysis. Do not use real customer information until the organization has reviewed its privacy obligations and provider settings.
 
