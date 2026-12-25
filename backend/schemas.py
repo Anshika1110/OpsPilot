@@ -72,6 +72,13 @@ class TicketOut(BaseModel):
     updated_at: datetime
     activities: list[ActivityOut]
 
+class TicketPage(BaseModel):
+    items: list[TicketOut]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
 class DraftUpdate(BaseModel):
     response_draft: str = Field(min_length=1, max_length=3000)
 

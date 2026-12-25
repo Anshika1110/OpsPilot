@@ -41,7 +41,7 @@ def login(client, username, password="correct-test-password"):
 
 
 @pytest.mark.parametrize("method,path", [
-    ("get", "/tickets"), ("get", "/tickets/anything"), ("post", "/tickets"),
+    ("get", "/tickets"), ("get", "/tickets/page"), ("get", "/tickets/anything"), ("post", "/tickets"),
     ("put", "/tickets/anything/draft"), ("post", "/tickets/anything/approve"),
     ("post", "/tickets/anything/reject"), ("post", "/tickets/anything/regenerate"),
     ("post", "/tickets/anything/resolve"), ("get", "/analytics/summary"),
@@ -57,6 +57,7 @@ def test_viewer_can_read_but_cannot_write_or_manage_accounts(auth_client):
     client, _ = auth_client
     viewer = login(client, "viewer")
     assert client.get("/tickets", headers=viewer).status_code == 200
+    assert client.get("/tickets/page", headers=viewer).status_code == 200
     assert client.get("/analytics/summary", headers=viewer).status_code == 200
     payload = {"customer_name": "Test", "customer_email": "test@example.com", "subject": "Payment", "description": "A fictional payment problem."}
     assert client.post("/tickets", headers=viewer, json=payload).status_code == 403
@@ -175,3 +176,114 @@ def test_dashboard_does_not_echo_invalid_passwords(auth_client, monkeypatch):
     next(button for button in dashboard.button if button.label == "Create user").click().run()
     assert not dashboard.exception
     assert dashboard.error and "short-test" not in dashboard.error[0].value
+
+
+def test_dashboard_shortcuts_and_populated_analytics(auth_client, monkeypatch):
+    from urllib.parse import urlsplit
+    import httpx
+    from streamlit.testing.v1 import AppTest
+
+    client, _ = auth_client
+    admin = login(client, "admin")
+    payload = {"customer_name": "Test", "customer_email": "test@example.com", "subject": "Payment issue", "description": "A fictional payment problem."}
+    assert client.post("/tickets", headers=admin, json=payload).status_code == 201
+    def bridge(method, url, **kwargs):
+        return client.request(method, urlsplit(url).path, params=kwargs.get("params"), json=kwargs.get("json"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(httpx, "request", bridge)
+    dashboard = AppTest.from_file("frontend/app.py", default_timeout=15)
+    dashboard.session_state["access_token"] = admin["Authorization"].split()[1]
+    dashboard.run()
+    next(button for button in dashboard.button if button.label == "View ticket queue →").click().run()
+    assert not dashboard.exception
+    assert dashboard.sidebar.radio[0].value == "Ticket management"
+    next(select for select in dashboard.selectbox if select.label == "Priority").set_value("High").run()
+    assert any("1 additional filter active" in caption.value for caption in dashboard.caption)
+    next(button for button in dashboard.button if button.label == "Clear extra filters").click().run()
+    assert next(select for select in dashboard.selectbox if select.label == "Priority").value == "All"
+    dashboard.sidebar.radio[0].set_value("Overview").run()
+    next(button for button in dashboard.button if button.label == "＋  Create a ticket").click().run()
+    assert not dashboard.exception
+    assert dashboard.sidebar.radio[0].value == "Create ticket"
+    dashboard.sidebar.radio[0].set_value("Analytics").run()
+    assert not dashboard.exception
+
+
+def test_recent_ticket_filter_and_jump_open_the_selected_ticket(auth_client, monkeypatch):
+    from urllib.parse import urlsplit
+    import httpx
+    from streamlit.testing.v1 import AppTest
+
+    client, _ = auth_client
+    admin = login(client, "admin")
+    def ticket(subject):
+        result = client.post("/tickets", headers=admin, json={"customer_name": "Test", "customer_email": "test@example.com", "subject": subject, "description": "A fictional support request."})
+        assert result.status_code == 201
+        return result.json()["id"]
+    active_id = ticket("Active example")
+    resolved_id = ticket("Resolved example")
+    assert client.post(f"/tickets/{resolved_id}/approve", headers=admin).status_code == 200
+    assert client.post(f"/tickets/{resolved_id}/resolve", headers=admin).status_code == 200
+    def bridge(method, url, **kwargs):
+        return client.request(method, urlsplit(url).path, params=kwargs.get("params"), json=kwargs.get("json"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(httpx, "request", bridge)
+    dashboard = AppTest.from_file("frontend/app.py", default_timeout=15)
+    dashboard.session_state["access_token"] = admin["Authorization"].split()[1]
+    dashboard.run()
+    next(radio for radio in dashboard.radio if radio.label == "Show tickets").set_value("Resolved").run()
+    assert not dashboard.exception
+    assert any("Resolved example" in item.value and "op-recent-subject" in item.value for item in dashboard.markdown)
+    assert not any("Active example" in item.value and "op-recent-subject" in item.value for item in dashboard.markdown)
+    next(radio for radio in dashboard.radio if radio.label == "Show tickets").set_value("Active").run()
+    assert any("Active example" in item.value and "op-recent-subject" in item.value for item in dashboard.markdown)
+    next(button for button in dashboard.button if button.label == "Open").click().run()
+    assert not dashboard.exception
+    assert dashboard.sidebar.radio[0].value == "Ticket management"
+    assert dashboard.subheader[0].value == "Active example"
+
+
+def test_overview_opens_a_filtered_ticket_beyond_first_queue_page(auth_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from urllib.parse import urlsplit
+    import httpx
+    from streamlit.testing.v1 import AppTest
+    from backend.models import Ticket
+
+    client, factory = auth_client
+    admin = login(client, "admin")
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with factory() as db:
+        for index in range(13):
+            stamp = base + timedelta(minutes=index)
+            db.add(Ticket(id=f"{index:036d}", customer_name="Example", customer_email="test@example.com",
+                          subject=f"Example {index}", description="A fictional support request.",
+                          status="Open" if index == 0 else "Resolved", category="General", sentiment="Neutral",
+                          priority="Low", department="Customer Success", summary="Example", recommendation="Review",
+                          response_draft="We will review this request.", intelligence_mode="Rule-Based",
+                          created_at=stamp, updated_at=stamp))
+        db.commit()
+    def bridge(method, url, **kwargs):
+        return client.request(method, urlsplit(url).path, params=kwargs.get("params"), json=kwargs.get("json"), headers=kwargs.get("headers"))
+    monkeypatch.setattr(httpx, "request", bridge)
+    dashboard = AppTest.from_file("frontend/app.py", default_timeout=15)
+    dashboard.session_state["access_token"] = admin["Authorization"].split()[1]
+    dashboard.run()
+    assert len([item for item in dashboard.markdown if '<div class="op-recent-details">' in item.value]) == 5
+    next(radio for radio in dashboard.radio if radio.label == "Show tickets").set_value("Active").run()
+    next(button for button in dashboard.button if button.label == "Open").click().run()
+    assert not dashboard.exception
+    assert dashboard.subheader[0].value == "Example 0"
+    assert any("Showing 11–13 of 13" in item.value for item in dashboard.caption)
+    dashboard.text_area[0].set_value("We will check this example request.")
+    next(button for button in dashboard.button if button.label == "Save draft").click().run()
+    assert not dashboard.exception
+    assert dashboard.subheader[0].value == "Example 0"
+    assert client.get(f"/tickets/{0:036d}", headers=admin).json()["response_draft"] == "We will check this example request."
+    next(button for button in dashboard.button if button.label == "← Previous").click().run()
+    assert any("Showing 1–10 of 13" in item.value for item in dashboard.caption)
+    next(button for button in dashboard.button if button.label == "Next →").click().run()
+    assert any("Showing 11–13 of 13" in item.value for item in dashboard.caption)
+    next(field for field in dashboard.text_input if field.label == "Search by customer, subject or issue").set_value("Example 12")
+    next(button for button in dashboard.button if button.label == "Search").click().run()
+    assert not dashboard.exception
+    assert dashboard.subheader[0].value == "Example 12"
+    assert any("Showing 1–1 of 1" in item.value for item in dashboard.caption)

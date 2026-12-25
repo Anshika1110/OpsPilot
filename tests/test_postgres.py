@@ -29,9 +29,15 @@ def test_postgres_ticket_persists_across_sessions(monkeypatch):
             login = client.post("/auth/login", json={"username": username, "password": "temporary-test-password"})
             assert login.status_code == 200
             client.headers["Authorization"] = f"Bearer {login.json()['access_token']}"
-            response = client.post("/tickets", json={"customer_name": "Test Customer", "customer_email": "test@example.com", "subject": "Payment error", "description": "The payment was deducted twice."})
+            response = client.post("/tickets", json={"customer_name": username, "customer_email": "test@example.com", "subject": "Payment error", "description": "The payment was deducted twice."})
             assert response.status_code == 201
             ticket_id = response.json()["id"]
+            low = client.post("/tickets", json={"customer_name": username, "customer_email": "test@example.com", "subject": "General question", "description": "Please share information about your service."})
+            assert low.status_code == 201 and low.json()["priority"] == "Low"
+            queue = client.get("/tickets/page", params={"q": username, "sort": "priority", "page_size": 1}).json()
+            assert queue["items"][0]["id"] == ticket_id
+            anchored = client.get("/tickets/page", params={"q": username, "sort": "priority", "page_size": 1, "anchor_id": low.json()["id"]}).json()
+            assert anchored["page"] == 2 and anchored["items"][0]["id"] == low.json()["id"]
             approved = client.post(f"/tickets/{ticket_id}/approve", json={"response_draft": "We are verifying the payment."})
             assert approved.status_code == 200
             resolved = client.post(f"/tickets/{ticket_id}/resolve")

@@ -1,9 +1,12 @@
 [theme]
-primaryColor = "#5B5FEF"
-backgroundColor = "#F7F8FC"
-secondaryBackgroundColor = "#EDEFFB"
-textColor = "#17213B"
+primaryColor = "#6958DE"
+backgroundColor = "#F6F7FB"
+secondaryBackgroundColor = "#EEF0F7"
+textColor = "#18243A"
 font = "sans serif"
 
 [server]
 headless = true
+
+[client]
+toolbarMode = "minimal"

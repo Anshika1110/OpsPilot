@@ -47,10 +47,76 @@ def test_customer_to_resolution_and_metrics(client):
     detail = client.get(f"/tickets/{ticket_id}").json()
     assert [x["action"] for x in detail["activities"]] == ["Created", "Analyzed and routed", "Draft edited", "Response approved", "Resolved"]
 
+
 def test_validation_and_missing_ticket(client):
     response = client.post("/tickets", json={"customer_name": "  ", "customer_email": "invalid", "subject": "x", "description": ""})
     assert response.status_code == 422
     assert client.get("/tickets/missing").status_code == 404
+    assert client.post("/public/tickets", json={}).status_code == 404
+
+
+def test_ticket_pagination_reaches_past_500_and_filters_before_paginating(client):
+    from datetime import datetime, timezone
+    from backend.models import Ticket
+
+    session_generator = app.dependency_overrides[get_db]()
+    db = next(session_generator)
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    db.add_all([
+        Ticket(id=f"{index:036d}", customer_name="Example", customer_email="test@example.com",
+               subject=f"Request {index}", description="A fictional support request.",
+               status="Resolved" if index < 17 else "Open", category="General", sentiment="Neutral",
+               priority="Low", department="Customer Success", summary="Example", recommendation="Review",
+               response_draft="We will review this request.", intelligence_mode="Rule-Based",
+               created_at=timestamp, updated_at=timestamp)
+        for index in range(517)
+    ])
+    db.commit()
+    session_generator.close()
+    pages = [client.get("/tickets/page", params={"page": page, "page_size": 100}).json() for page in range(1, 7)]
+    ids = [item["id"] for page in pages for item in page["items"]]
+    assert len(ids) == 517 and len(set(ids)) == 517
+    assert ids == sorted(ids, reverse=True)
+    assert pages[0]["total"] == 517 and pages[-1]["pages"] == 6
+    assert len(client.get("/tickets").json()) == 500
+    resolved = client.get("/tickets/page", params={"view": "resolved", "page_size": 10}).json()
+    assert resolved["total"] == 17 and all(item["status"] == "Resolved" for item in resolved["items"])
+    anchored = client.get("/tickets/page", params={"anchor_id": ids[-1], "page_size": 10}).json()
+    assert anchored["page"] == 52 and any(item["id"] == ids[-1] for item in anchored["items"])
+    assert client.get("/tickets/page", params={"page": 999, "page_size": 100}).json()["page"] == 6
+    assert client.get("/tickets/page", params={"page": 0}).status_code == 422
+    assert client.get("/tickets/page", params={"page_size": 101}).status_code == 422
+
+
+def test_priority_queue_orders_across_pages_and_opens_the_right_anchor(client):
+    from datetime import datetime, timedelta, timezone
+    from backend.models import Ticket
+
+    generator = app.dependency_overrides[get_db]()
+    db = next(generator)
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    priorities = ["Low", "High", "Critical", "Medium", "High", "Low"]
+    for index, priority in enumerate(priorities):
+        db.add(Ticket(id=f"{index:036d}", customer_name="Example", customer_email="test@example.com",
+                      subject=f"Request {index}", description="A fictional support request.",
+                      status="Open", category="General", sentiment="Neutral", priority=priority,
+                      department="Customer Success", summary="Example", recommendation="Review",
+                      response_draft="We will review this request.", intelligence_mode="Rule-Based",
+                      created_at=base + timedelta(minutes=index), updated_at=base))
+    db.commit()
+    generator.close()
+
+    params = {"sort": "priority", "page_size": 2}
+    pages = [client.get("/tickets/page", params={**params, "page": n}).json() for n in (1, 2, 3)]
+    ordered = [item["id"] for page in pages for item in page["items"]]
+    assert ordered == [f"{index:036d}" for index in (2, 4, 1, 3, 5, 0)]
+    for index, ticket_id in enumerate(ordered):
+        result = client.get("/tickets/page", params={**params, "anchor_id": ticket_id}).json()
+        assert result["page"] == index // 2 + 1
+        assert ticket_id in [item["id"] for item in result["items"]]
+    filtered = client.get("/tickets/page", params={**params, "priority": "High"}).json()
+    assert [item["id"] for item in filtered["items"]] == [f"{index:036d}" for index in (4, 1)]
+    assert client.get("/tickets/page", params={"sort": "unsupported"}).status_code == 422
 
 def test_changed_draft_requires_fresh_approval(client):
     payload = {"customer_name": "Sana", "customer_email": "sana@example.com", "subject": "Delivery delay", "description": "My delivery is delayed and I need help."}
@@ -173,10 +239,26 @@ def test_streamlit_submission_reaches_api_and_database(client, monkeypatch):
     app.sidebar.radio[0].set_value("Ticket management").run()
     assert not app.exception
     assert "Payment issue" in app.subheader[0].value
+    assert any("New request" in item.value and "op-workflow" in item.value for item in app.markdown)
+    assert next(button for button in app.button if button.label == "Resolve ticket").disabled
+    next(button for button in app.button if button.label == "Save draft").click().run()
+    assert any("Response needs review" in item.value for item in app.markdown)
     app.text_area[0].set_value("We will verify your payment.")
     next(button for button in app.button if button.label == "Approve current draft").click().run()
     assert not app.exception
+    assert any("Response approved" in item.value and "op-workflow" in item.value for item in app.markdown)
+    assert not next(button for button in app.button if button.label == "Resolve ticket").disabled
     next(button for button in app.button if button.label == "Resolve ticket").click().run()
     assert not app.exception
+    assert any("Work complete" in item.value for item in app.markdown)
+    assert app.text_area[0].disabled
     assert client.get("/analytics/summary").json()["resolved"] == 1
-    assert client.get("/tickets").json()[0]["response_draft"] == "We will verify your payment."
+    ticket = client.get("/tickets").json()[0]
+    assert ticket["response_draft"] == "We will verify your payment."
+    updates = list(reversed(ticket["activities"]))
+    labels = [element.label for element in app.expander]
+    assert labels[-3:] == [item["action"] for item in updates[:3]]
+    assert "Created" not in labels
+    next(toggle for toggle in app.toggle if toggle.label == f"Show all {len(updates)} updates").set_value(True).run()
+    assert not app.exception
+    assert [element.label for element in app.expander][-len(updates):] == [item["action"] for item in updates]

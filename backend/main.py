@@ -1,12 +1,13 @@
 from contextlib import asynccontextmanager
+from typing import Literal
 from uuid import uuid4
 from fastapi import Depends, FastAPI, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 from .database import Base, engine, get_db
 from .intelligence import analyze
 from .models import Activity, Ticket
-from .schemas import DraftUpdate, TicketCreate, TicketOut, Category, Priority, Department
+from .schemas import DraftUpdate, TicketCreate, TicketOut, TicketPage, Category, Priority, Department
 from .auth import require_roles, router as auth_router
 
 @asynccontextmanager
@@ -43,20 +44,56 @@ async def create_ticket(payload: TicketCreate, db: Session = Depends(get_db)):
     db.commit()
     return get_ticket(db, ticket.id)
 
+
+def ticket_conditions(status, q, category, priority, department, view="all"):
+    conditions = []
+    if status:
+        conditions.append(Ticket.status == status)
+    if q:
+        conditions.append(Ticket.subject.icontains(q, autoescape=True) | Ticket.description.icontains(q, autoescape=True) | Ticket.customer_name.icontains(q, autoescape=True))
+    if category:
+        conditions.append(Ticket.category == category)
+    if priority:
+        conditions.append(Ticket.priority == priority)
+    if department:
+        conditions.append(Ticket.department == department)
+    if view == "active":
+        conditions.append(Ticket.status != "Resolved")
+    elif view == "resolved":
+        conditions.append(Ticket.status == "Resolved")
+    return conditions
+
+
 @app.get("/tickets", response_model=list[TicketOut], dependencies=[Depends(require_roles("viewer", "agent", "admin"))])
 def list_tickets(status: str | None = None, q: str | None = Query(default=None, max_length=200), category: Category | None = None, priority: Priority | None = None, department: Department | None = None, db: Session = Depends(get_db)):
-    query = select(Ticket).options(selectinload(Ticket.activities)).order_by(Ticket.created_at.desc()).limit(500)
-    if status:
-        query = query.where(Ticket.status == status)
-    if q:
-        query = query.where(Ticket.subject.icontains(q) | Ticket.description.icontains(q) | Ticket.customer_name.icontains(q))
-    if category:
-        query = query.where(Ticket.category == category)
-    if priority:
-        query = query.where(Ticket.priority == priority)
-    if department:
-        query = query.where(Ticket.department == department)
+    conditions = ticket_conditions(status, q, category, priority, department)
+    query = select(Ticket).options(selectinload(Ticket.activities)).where(*conditions).order_by(Ticket.created_at.desc(), Ticket.id.desc()).limit(500)
     return list(db.scalars(query).all())
+
+
+@app.get("/tickets/page", response_model=TicketPage, dependencies=[Depends(require_roles("viewer", "agent", "admin"))])
+def ticket_page(page: int = Query(default=1, ge=1), page_size: int = Query(default=10, ge=1, le=100), status: str | None = None, q: str | None = Query(default=None, max_length=200), category: Category | None = None, priority: Priority | None = None, department: Department | None = None, view: Literal["all", "active", "resolved"] = "all", anchor_id: str | None = Query(default=None, max_length=36), sort: Literal["newest", "priority"] = "newest", db: Session = Depends(get_db)):
+    conditions = ticket_conditions(status, q, category, priority, department, view)
+    priority_rank = case({"Critical": 0, "High": 1, "Medium": 2, "Low": 3}, value=Ticket.priority, else_=4)
+    total = db.scalar(select(func.count()).select_from(Ticket).where(*conditions)) or 0
+    pages = (total + page_size - 1) // page_size
+    if anchor_id:
+        anchor = db.scalar(select(Ticket).where(Ticket.id == anchor_id, *conditions))
+        if not anchor:
+            raise HTTPException(404, "Ticket not found in this view")
+        newer = or_(Ticket.created_at > anchor.created_at, and_(Ticket.created_at == anchor.created_at, Ticket.id > anchor.id))
+        if sort == "priority":
+            anchor_rank = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}.get(anchor.priority, 4)
+            before_anchor = or_(priority_rank < anchor_rank, and_(priority_rank == anchor_rank, newer))
+        else:
+            before_anchor = newer
+        preceding = db.scalar(select(func.count()).select_from(Ticket).where(*conditions, before_anchor)) or 0
+        page = preceding // page_size + 1
+    page = min(page, max(pages, 1))
+    ordering = (priority_rank, Ticket.created_at.desc(), Ticket.id.desc()) if sort == "priority" else (Ticket.created_at.desc(), Ticket.id.desc())
+    query = (select(Ticket).options(selectinload(Ticket.activities)).where(*conditions)
+             .order_by(*ordering).offset((page - 1) * page_size).limit(page_size))
+    return {"items": list(db.scalars(query).all()), "total": total, "page": page, "page_size": page_size, "pages": pages}
 
 @app.get("/tickets/{ticket_id}", response_model=TicketOut, dependencies=[Depends(require_roles("viewer", "agent", "admin"))])
 def ticket_detail(ticket_id: str, db: Session = Depends(get_db)):
