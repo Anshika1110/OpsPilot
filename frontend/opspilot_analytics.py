@@ -4,9 +4,9 @@ import altair as alt
 import pandas as pd
 
 
-PALETTE = ["#8060ed", "#2879e8", "#06a89f", "#f18b6a", "#e6a21b", "#e5608a"]
-PRIORITY_COLORS = {"Critical": "#d33d6a", "High": "#d66a41", "Medium": "#7252d5", "Low": "#008878"}
-SENTIMENT_COLORS = {"Positive": "#008878", "Neutral": "#bb7a06", "Negative": "#d33d6a"}
+PALETTE = ["#83415e", "#b85b58", "#c98066", "#e5927f", "#cd8a3f", "#a66b7d"]
+PRIORITY_COLORS = {"Critical": "#a72f49", "High": "#ba523c", "Medium": "#8e4a67", "Low": "#6d795a"}
+SENTIMENT_COLORS = {"Positive": "#6d795a", "Neutral": "#a66d28", "Negative": "#a72f49"}
 
 
 def _color_scale(names, color_map=None):
@@ -30,8 +30,8 @@ def _count_axis_and_domain(rows, field):
 
 def _style(chart):
     return chart.configure(background="#ffffff").configure_view(stroke=None).configure_axis(
-        gridColor="#edf0f6", domainColor="#ccd3e0", tickColor="#ccd3e0",
-        labelColor="#536078", titleColor="#536078", labelFontSize=12, titleFontSize=12,
+        gridColor="#f1e2df", domainColor="#d7c0bf", tickColor="#d7c0bf",
+        labelColor="#755d67", titleColor="#755d67", labelFontSize=12, titleFontSize=12,
     )
 
 
@@ -39,7 +39,7 @@ def resolution_chart(rows):
     data = pd.DataFrame(rows)
     data["date"] = pd.to_datetime(data["date"])
     axis, domain = _count_axis_and_domain(rows, "resolved")
-    chart = alt.Chart(data).mark_line(color="#7755e5", strokeWidth=3, point=alt.OverlayMarkDef(filled=True, size=85)).encode(
+    chart = alt.Chart(data).mark_line(color="#9a4e67", strokeWidth=3, point=alt.OverlayMarkDef(filled=True, size=85, color="#9a4e67")).encode(
         x=alt.X("date:T", title=None, axis=alt.Axis(format="%b %d", labelAngle=0)),
         y=alt.Y("resolved:Q", title="Tickets resolved", scale=alt.Scale(domain=domain, nice=False), axis=axis),
         tooltip=[alt.Tooltip("date:T", title="Date", format="%b %d, %Y"), alt.Tooltip("resolved:Q", title="Resolved", format="d")],
